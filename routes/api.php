@@ -32,6 +32,7 @@ Route::prefix('v1/third-party')->middleware('api.key')->group(function () {
     Route::post('/set-webhook-url', [ThirdPartyApiController::class, 'setWebhookUrl']);
     Route::post('/cancel-package/{id}', [ThirdPartyApiController::class, 'cancelPackage']);
     Route::put('/update-package/{id}', [ThirdPartyApiController::class, 'updatePackage']);
+    Route::get('/delivery-cost', 'Api\ThirdPartyApiController@getDeliveryCost');
 });
 
 

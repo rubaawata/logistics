@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Validator;
 use App\Services\ShipmentService;
 use App\Services\ThirdPartyPackageService;
 use App\Models\Package;
+use App\Services\DeliveryCostService;
 
 class ThirdPartyApiController extends Controller
 {
@@ -28,7 +29,7 @@ class ThirdPartyApiController extends Controller
     public function createPackage(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            //--------------------------------------------------//
+            // Seller Information
             'seller_name' => 'required|string|max:255',
             'seller_company' => 'nullable|string|max:255',
             'seller_phone' => 'nullable|string|max:255',
@@ -43,9 +44,10 @@ class ThirdPartyApiController extends Controller
             'customer_email' => 'nullable|email|max:255',
             'customer_must_pay' => 'required|numeric|min:0',
 
-            // Shipping Information
-            'area_id' => 'required|exists:areas,id',
-            //'delivery_date' => 'required|date',
+            // Shipping Information: area_id OR lat + lng
+            'area_id' => 'nullable|required_without_all:lat,lng|exists:areas,id',
+            'lat' => 'nullable|required_without:area_id|required_with:lng|numeric|between:-90,90',
+            'lng' => 'nullable|required_without:area_id|required_with:lat|numeric|between:-180,180',
             'location_link' => 'nullable|string|max:255',
             'location_text' => 'nullable|string',
             'building_number' => 'nullable|string|max:255',
@@ -62,7 +64,6 @@ class ThirdPartyApiController extends Controller
             // Shipments Information
             'shipments_company_name' => 'nullable|string|max:255',
 
-
             // Items Array
             'items' => 'required|array|min:1',
             'items.*.name' => 'required|string|max:255',
@@ -70,7 +71,7 @@ class ThirdPartyApiController extends Controller
             'items.*.price' => 'required|numeric|min:0',
             'items.*.quantity' => 'required|integer|min:1',
         ]);
-        //--------------------------------------------------//
+
         if ($validator->fails()) {
             return response()->json([
                 'success' => false,
@@ -78,22 +79,45 @@ class ThirdPartyApiController extends Controller
                 'errors' => $validator->errors()
             ], 422);
         }
-        //--------------------------------------------------//
-        try {
-            DB::beginTransaction();
-            //--------------------------------------------------//
-            $thirdPartyApp = $request->get('third_party_app');
-            if (!$thirdPartyApp) {
+
+        // Moved before the transaction so we never return with it left open
+        $thirdPartyApp = $request->get('third_party_app');
+        if (!$thirdPartyApp) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Third party application not found'
+            ], 401);
+        }
+
+        // Resolve the area: area_id wins, otherwise locate by coordinates
+        $areaId = $request->area_id;
+        $areaResolvedBy = 'area_id';
+
+        if (!$areaId) {
+            $located = DeliveryCostService::forCoordinates($request->lat, $request->lng);
+
+            if (!$located) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Third party application not found'
-                ], 401);
+                    'message' => 'No delivery area found for the provided coordinates',
+                    'errors' => [
+                        'lat' => ['The provided location is outside our delivery areas.'],
+                        'lng' => ['The provided location is outside our delivery areas.'],
+                    ]
+                ], 422);
             }
 
+            $areaId = $located['area_id'];
+            $areaResolvedBy = 'coordinates:' . $located['method'];
+        }
+
+        try {
+            DB::beginTransaction();
+
             // Get area delivery cost
-            $area = Area::findOrFail($request->area_id);
+            $area = Area::findOrFail($areaId);
             $deliveryCost = $area->delivery_cost ?? 0;
-            //--------------------------------------------------//
+
             // Get customer id
             $customerId = $this->thirdPartyPackageService->getCustomerId(
                 $request->customer_name,
@@ -103,7 +127,7 @@ class ThirdPartyApiController extends Controller
                 $request->location_link,
                 $request->location_text
             );
-            //--------------------------------------------------//
+
             // Get seller id
             $sellerId = $this->thirdPartyPackageService->getSellerId(
                 $request->seller_name,
@@ -114,7 +138,7 @@ class ThirdPartyApiController extends Controller
                 $request->seller_location_link,
                 $request->seller_location_text
             );
-            //--------------------------------------------------//
+
             // Create package
             $package = Package::create([
                 'third_party_application_id' => $thirdPartyApp->id,
@@ -122,7 +146,7 @@ class ThirdPartyApiController extends Controller
                 'seller_cost' => $request->seller_must_get,
                 'seller_id' => $sellerId,
                 'customer_id' => $customerId,
-                'area_id' => $request->area_id,
+                'area_id' => $area->id,
                 'delivery_cost' => $deliveryCost,
                 'package_cost' => $request->customer_must_pay,
                 'location_link' => $request->location_link,
@@ -141,7 +165,7 @@ class ThirdPartyApiController extends Controller
                 'shipments_company_name' => $request->shipments_company_name ?? null,
                 'is_testing' => $thirdPartyApp->is_testing,
             ]);
-            //--------------------------------------------------//
+
             // Create items
             $sortOrder = 0;
             foreach ($request->items as $item) {
@@ -154,9 +178,9 @@ class ThirdPartyApiController extends Controller
                     'sort_order' => $sortOrder++,
                 ]);
             }
-            //--------------------------------------------------//
+
             DB::commit();
-            //--------------------------------------------------//
+
             $packageId = $this->thirdPartyPackageService->encryptId($package->id);
             return response()->json([
                 'success' => true,
@@ -166,6 +190,9 @@ class ThirdPartyApiController extends Controller
                     'seller_price' => $package->seller_cost,
                     'customer_price' => $package->package_cost,
                     'delivery_cost' => $package->delivery_cost,
+                    'area_id' => $area->id,
+                    'area_name' => $area->name,
+                    'area_resolved_by' => $areaResolvedBy,
                     'items_count' => count($request->items),
                     'total_pieces' => $package->pieces_count,
                     'status' => getPackageStatusEN($package->status),
@@ -174,7 +201,6 @@ class ThirdPartyApiController extends Controller
                     'updated_at' => $package->updated_at,
                 ]
             ], 201);
-            //--------------------------------------------------//
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json([
@@ -665,6 +691,62 @@ class ThirdPartyApiController extends Controller
                 //'error'   => $e->getMessage(),
             ], 500);
         }
+    }
+
+    //--------------------------------------------------//
+    public function getDeliveryCost(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'area_id' => 'nullable|required_without_all:lat,lng|exists:areas,id',
+            'lat'     => 'nullable|required_without:area_id|required_with:lng|numeric|between:-90,90',
+            'lng'     => 'nullable|required_without:area_id|required_with:lat|numeric|between:-180,180',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation failed',
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        // area_id has priority if both are sent
+        if ($request->filled('area_id')) {
+            $area = Area::find($request->area_id);
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'area_id'          => $area->id,
+                    'area_name'        => $area->name,
+                    'delivery_cost'    => (int) ($area->delivery_cost ?? 0),
+                    'area_resolved_by' => 'area_id',
+                ],
+            ], 200);
+        }
+
+        $located = DeliveryCostService::forCoordinates($request->lat, $request->lng);
+
+        if (!$located) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No delivery area found for the provided coordinates',
+                'errors'  => [
+                    'lat' => ['The provided location is outside our delivery areas.'],
+                    'lng' => ['The provided location is outside our delivery areas.'],
+                ],
+            ], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'area_id'          => $located['area_id'],
+                'area_name'        => $located['name'],
+                'delivery_cost'    => (int) ($located['delivery_cost'] ?? 0),
+                'area_resolved_by' => 'coordinates:' . $located['method'],
+            ],
+        ], 200);
     }
 
     //--------------------------------------------------//
