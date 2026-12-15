@@ -76,7 +76,7 @@
             <tr>
                 <th>اسم الزبون</th>
                 <th>منطقة التوصيل</th>
-                <th>نوع المنتج</th>
+                <th>وصف الشحنة</th>
                 <th>الحالة</th>
                 <th>السبب</th>
                 <th>عدد المنتجات</th>
@@ -95,15 +95,17 @@
                 <tr>
                     <td>{{ $package->Customer->name ?? '' }}</td>
                     <td>{{ $package->area->name ?? '' }}</td>
-                    <td>{{ $package->product_type ?? '---' }}</td>
-                    <td>{{ getPackageStatus($package->status, $package->delivery_date) ?? '---' }}</td>
-                    <td>{{ getReasonMessage($package->failure_reason) ?? '---' }}</td>
+                    <td>{{ $package->description ?: '---' }}</td>
+                    <td>{{ $package->postponed_row ? $package->postponedLabel() : (getPackageStatus($package->status, $package->delivery_date) ?? '---') }}</td>
+                    <td>{{ $package->reportReason() }}</td>
                     <td>{{ $package->pieces_count ?? '---' }}</td>
                     <td>{{ $package->delivered_pieces_count ?? '---' }}</td>
-                    <td>{{getDeliveryFeePayer($package->delivery_fee_payer, $package->status, $package->failure_reason) ?? '---'}}</td>
+                    <td>{{ $package->postponed_row ? '---' : (getDeliveryFeePayer($package->delivery_fee_payer, $package->status, $package->failure_reason) ?? '---') }}</td>
                     <td>
                         @if($package->status == 1)
                             {{ number_format($package->paid_amount - $package->delivery_cost ?? 0) }}
+                        @elseif($package->postponed_row)
+                            0
                         @endif
                     </td>
                     
@@ -113,6 +115,8 @@
                             @php
                                 $total_delivery_cost += $package->delivery_cost;
                             @endphp
+                        @elseif($package->postponed_row)
+                            0
                         @endif
                     </td>
                 </tr>

@@ -127,8 +127,8 @@
                     <td>{{ $package->area->name ?? '' }}</td>
                     <td>{{ $package->shipments_company_name ?? '' }}</td>
                     <!--<td>{{ $package->product_type ?? '---' }}</td>-->
-                    <td>{{ getPackageStatus($package->status, $package->delivery_date) ?? '---' }}</td>
-                    <td>{{ $package->status != 1 ? getReasonMessage($package->failure_reason) : '---' }}</td>
+                    <td>{{ $package->postponed_row ? $package->postponedLabel() : (getPackageStatus($package->status, $package->delivery_date) ?? '---') }}</td>
+                    <td>{{ $package->reportReason() }}</td>
                     <!--<td>{{ $package->pieces_count ?? '---' }}</td>
                     <td>{{ $package->delivered_pieces_count ?? '---' }}</td>
                     <td>{{getDeliveryFeePayer($package->delivery_fee_payer, $package->status, $package->failure_reason) ?? '---'}}</td>-->
@@ -150,6 +150,8 @@
                             @php
                                 $total_delivery_cost += $package->delivery_cost;
                             @endphp
+                        @elseif($package->postponed_row)
+                            0
                         @endif
                     </td>
                     <td>
@@ -166,6 +168,8 @@
                                 $total += $current_total;
                             @endphp
                             {{ number_format($current_total) }}
+                        @elseif($package->postponed_row)
+                            0
                         @endif
                     </td>
                 </tr>

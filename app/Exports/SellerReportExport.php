@@ -28,14 +28,9 @@ class SellerReportExport implements FromCollection, WithHeadings, WithMapping, S
         $today = today()->toDateString();
 
         $packages = Package::where('seller_id', $this->sellerId)
-            ->where(function ($query) use ($today) {
-                $query->whereDate('delivery_date', $today)
-                    ->orWhereDate('delivery_date_1', $today)
-                    ->orWhereDate('delivery_date_2', $today)
-                    ->orWhereDate('delivery_date_3', $today);
-            })
+            
             ->with(['Customer', 'Seller', 'area'])
-            ->get();
+            ->dailyReportRows($today);
 
         $totalAmountDue = $packages->where('status', 1)->sum(function($pkg) {
             return ($pkg->paid_amount ?? 0) - ($pkg->delivery_cost ?? 0);
@@ -71,12 +66,12 @@ class SellerReportExport implements FromCollection, WithHeadings, WithMapping, S
             ];
         }
 
-        $amountDue = '';
+        $amountDue = $pkg->postponed_row ? '0' : '';
         if ($pkg->status == 1) {
             $amountDue = number_format(($pkg->paid_amount ?? 0) - ($pkg->delivery_cost ?? 0));
         }
 
-        $deliveryCost = '';
+        $deliveryCost = $pkg->postponed_row ? '0' : '';
         if ($pkg->status == 1 || ($pkg->status == 3 && $pkg->failure_reason == 'client_refuse_to_accept_order')) {
             $deliveryCost = number_format($pkg->delivery_cost ?? 0);
         }
@@ -84,12 +79,12 @@ class SellerReportExport implements FromCollection, WithHeadings, WithMapping, S
         return [
             $pkg->Customer->name ?? '',
             $pkg->area->name ?? '',
-            $pkg->product_type ?? '---',
-            getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---',
-            getReasonMessage($pkg->failure_reason) ?? '---',
+            $pkg->description ?: '---',
+            $pkg->postponed_row ? $pkg->postponedLabel() : (getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---'),
+            $pkg->reportReason(),
             $pkg->pieces_count ?? '---',
             $pkg->delivered_pieces_count ?? '---',
-            getDeliveryFeePayer($pkg->delivery_fee_payer, $pkg->status, $pkg->failure_reason) ?? '---',
+            $pkg->postponed_row ? '---' : (getDeliveryFeePayer($pkg->delivery_fee_payer, $pkg->status, $pkg->failure_reason) ?? '---'),
             $amountDue,
             $deliveryCost,
         ];
@@ -100,7 +95,7 @@ class SellerReportExport implements FromCollection, WithHeadings, WithMapping, S
         return [
             'اسم الزبون',
             'منطقة التوصيل',
-            'نوع المنتج',
+            'وصف الشحنة',
             'الحالة',
             'السبب',
             'عدد المنتجات',

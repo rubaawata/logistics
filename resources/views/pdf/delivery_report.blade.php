@@ -76,7 +76,7 @@
             <tr>
                 <th>اسم الزبون</th>
                 <th>منطقة التوصيل</th>
-                <th>نوع المنتج</th>
+                <th>وصف الشحنة</th>
                 <th>الحالة</th>
                 <th>السبب</th>
                 <th>عدد المنتجات</th>
@@ -90,9 +90,9 @@
                 <tr>
                     <td>{{ $package->Customer->name ?? '' }}</td>
                     <td>{{ $package->area->name ?? '' }}</td>
-                    <td>{{ $package->product_type ?? '---' }}</td>
-                    <td>{{ getPackageStatus($package->status, $package->delivery_date) ?? '---' }}</td>
-                    <td>{{ getReasonMessage($package->failure_reason) ?? '---' }}</td>
+                    <td>{{ $package->description ?: '---' }}</td>
+                    <td>{{ $package->postponed_row ? $package->postponedLabel() : (getPackageStatus($package->status, $package->delivery_date) ?? '---') }}</td>
+                    <td>{{ $package->reportReason() }}</td>
                     <td>{{ $package->pieces_count ?? '---' }}</td>
                     <td>{{ number_format($package->package_cost ?? 0) }}</td>
                     <td>{{ number_format($package->delivery_cost ?? 0) }}</td>

@@ -28,14 +28,9 @@ class DeliveryReportExport implements FromCollection, WithHeadings, WithMapping,
         $today = today()->toDateString();
 
         $packages = Package::where('delivery_id', $this->deliveryId)
-            ->where(function ($query) use ($today) {
-                $query->whereDate('delivery_date', $today)
-                    ->orWhereDate('delivery_date_1', $today)
-                    ->orWhereDate('delivery_date_2', $today)
-                    ->orWhereDate('delivery_date_3', $today);
-            })
+            
             ->with(['Customer', 'Seller', 'area'])
-            ->get();
+            ->dailyReportRows($today);
 
         $totalPackageCost = $packages->sum('package_cost');
         $totalDeliveryCost = $packages->sum('delivery_cost');
@@ -70,9 +65,9 @@ class DeliveryReportExport implements FromCollection, WithHeadings, WithMapping,
         return [
             $pkg->Customer->name ?? '',
             $pkg->area->name ?? '',
-            $pkg->product_type ?? '---',
-            getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---',
-            getReasonMessage($pkg->failure_reason) ?? '---',
+            $pkg->description ?: '---',
+            $pkg->postponed_row ? $pkg->postponedLabel() : (getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---'),
+            $pkg->reportReason(),
             $pkg->pieces_count ?? '---',
             number_format($pkg->package_cost ?? 0),
             number_format($pkg->delivery_cost ?? 0),
@@ -85,7 +80,7 @@ class DeliveryReportExport implements FromCollection, WithHeadings, WithMapping,
         return [
             'اسم الزبون',
             'منطقة التوصيل',
-            'نوع المنتج',
+            'وصف الشحنة',
             'الحالة',
             'السبب',
             'عدد المنتجات',

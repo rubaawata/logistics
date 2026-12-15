@@ -411,16 +411,9 @@ class AdminDeliveriesController extends CBController
         $delivery = Delivery::where('id', '=', $id)->first();
 
         $package = Package::where('delivery_id', $delivery->id)
-        ->where(function ($query) {
-            $today = today()->toDateString();
-
-            $query->whereDate('delivery_date', $today)
-                ->orWhereDate('delivery_date_1', $today)
-                ->orWhereDate('delivery_date_2', $today)
-                ->orWhereDate('delivery_date_3', $today);
-        })
+        
         ->with(['Customer', 'Seller'])
-        ->get();
+            ->dailyReportRows(today()->toDateString());
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',

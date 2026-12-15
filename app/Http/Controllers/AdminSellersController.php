@@ -408,16 +408,9 @@ class AdminSellersController extends CBController
         $seller = Seller::where('id', '=', $id)->first();
 
         $package = Package::where('seller_id', $seller->id)
-        ->where(function ($query) {
-            $today = today()->toDateString();
-
-            $query->whereDate('delivery_date', $today)
-                ->orWhereDate('delivery_date_1', $today)
-                ->orWhereDate('delivery_date_2', $today)
-                ->orWhereDate('delivery_date_3', $today);
-        })
+        
         ->with(['Customer', 'Seller'])
-        ->get();
+            ->dailyReportRows(today()->toDateString());
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',

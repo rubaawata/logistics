@@ -32,14 +32,9 @@ class ThirdPartyReportExport implements FromCollection, WithHeadings, WithMappin
         $today = $this->date;
 
         $packages = Package::where('third_party_application_id', $this->thirdPartyId)
-            ->where(function ($query) use ($today) {
-                $query->whereDate('delivery_date', $today)
-                    ->orWhereDate('delivery_date_1', $today)
-                    ->orWhereDate('delivery_date_2', $today)
-                    ->orWhereDate('delivery_date_3', $today);
-            })
+            
             ->with(['Customer', 'ThirdPartyApplication', 'area'])
-            ->get();
+            ->dailyReportRows($today);
 
         $total_paid_amount = 0;
         $total_delivery_cost = 0;
@@ -95,8 +90,8 @@ class ThirdPartyReportExport implements FromCollection, WithHeadings, WithMappin
             ];
         }
 
-        $deliveryCost = '';
-        $current_total = '';
+        $deliveryCost = $pkg->postponed_row ? '0' : '';
+        $current_total = $pkg->postponed_row ? '0' : '';
 
         if ($pkg->status == 1 || $pkg->status == 3) {
             $deliveryCost = number_format($pkg->delivery_cost ?? 0);
@@ -114,8 +109,8 @@ class ThirdPartyReportExport implements FromCollection, WithHeadings, WithMappin
             $pkg->reference_number ?? '',
             $pkg->area->name ?? '',
             $pkg->shipments_company_name ?? '',
-            getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---',
-            $pkg->status != 1 ? getReasonMessage($pkg->failure_reason) : '---',
+            $pkg->postponed_row ? $pkg->postponedLabel() : (getPackageStatus($pkg->status, $pkg->delivery_date) ?? '---'),
+            $pkg->reportReason(),
             number_format($pkg->seller_cost ?? 0),
             number_format($pkg->package_cost ?? 0),
             number_format($pkg->paid_amount ?? 0),
