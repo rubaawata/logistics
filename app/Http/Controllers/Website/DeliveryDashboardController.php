@@ -11,6 +11,7 @@ use App\Services\DeliveryAuthService;
 use App\Services\ShipmentService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Mpdf\Mpdf;
 
 class DeliveryDashboardController extends Controller
@@ -27,16 +28,17 @@ class DeliveryDashboardController extends Controller
     public function dashboard()
     {
         $delivery = $this->authService->getAuthUser();
-        $shipments = $this->shipmentService->getTodayShipments($delivery->id)
-            ->map(function ($shipment) {
-                if ($shipment->delivery_fee_payer !== 'customer') {
-                    $shipment->delivery_cost = 0;
-                }
+        $amountToCollect = function ($shipment) {
+            if ($shipment->delivery_fee_payer !== 'customer') {
+                $shipment->delivery_cost = 0;
+            }
 
-                return $shipment;
-            });
+            return $shipment;
+        };
+        $shipments = $this->shipmentService->getTodayShipments($delivery->id)->map($amountToCollect);
+        $restorable = $this->shipmentService->getRestorableShipments($delivery->id)->map($amountToCollect);
 
-        return view('deliveries.dashboard', compact('delivery', 'shipments'));
+        return view('deliveries.dashboard', compact('delivery', 'shipments', 'restorable'));
     }
 
     public function markAsDelivered(Request $request, $shipmentId)
@@ -46,7 +48,9 @@ class DeliveryDashboardController extends Controller
             'delivered_pieces_count' => 'required|integer|min:1'
         ]);
         //$this->shipmentService->validateTotalCost($shipmentId, $request->total_cost);
-        $this->shipmentService->markAsDelivered($shipmentId, $validated['total_cost'], $validated['delivered_pieces_count']);
+        $this->onOwnTodayShipment($shipmentId, function () use ($shipmentId, $validated) {
+            $this->shipmentService->markAsDelivered($shipmentId, $validated['total_cost'], $validated['delivered_pieces_count']);
+        });
         return response()->json([
             'success' => true,
             'message' => 'تم تحديث حالة الشحنة وإزالتها من القائمة بنجاح.',
@@ -62,20 +66,57 @@ class DeliveryDashboardController extends Controller
             'cancel_total_cost' => 'required|numeric',
         ]);
 
-        if ($validated['reason'] === 'rescheduled') {
-            $this->shipmentService->markAsDelayed($shipmentId, $validated);
-        } elseif (in_array($validated['reason'], ['no_answer', 'client_wrong_data'])) {
-            $this->shipmentService->markAsDelayedForTomorrow($shipmentId, $validated);
-        } elseif ($validated['reason'] === 'client_refuse_to_accept_order') {
-            $this->shipmentService->markAsFailedBecauseOfSeller($shipmentId, $validated);
-        } else {
-            $this->shipmentService->markAsFailed($shipmentId, $validated);
-        }
+        $this->onOwnTodayShipment($shipmentId, function () use ($shipmentId, $validated) {
+            if ($validated['reason'] === 'rescheduled') {
+                $this->shipmentService->markAsDelayed($shipmentId, $validated);
+            } elseif (in_array($validated['reason'], ['no_answer', 'client_wrong_data'])) {
+                $this->shipmentService->markAsDelayedForTomorrow($shipmentId, $validated);
+            } elseif ($validated['reason'] === 'client_refuse_to_accept_order') {
+                $this->shipmentService->markAsFailedBecauseOfSeller($shipmentId, $validated);
+            } else {
+                $this->shipmentService->markAsFailed($shipmentId, $validated);
+            }
+        });
 
         return response()->json([
             'success' => true,
             'message' => 'تم الإبلاغ عن تعذر التوصيل.',
         ]);
+    }
+
+    public function restore(Request $request, $shipmentId)
+    {
+        $validated = $request->validate([
+            'delivery_date' => 'required|date_format:Y-m-d|after_or_equal:today',
+        ]);
+
+        DB::transaction(function () use ($shipmentId, $validated) {
+            $shipment = $this->shipmentService->findRestorableForUpdate($shipmentId, $this->authService->getAuthUser()->id);
+            abort_unless($shipment, 403, 'لا يمكنك استرجاع هذه الشحنة.');
+
+            $this->shipmentService->restore($shipment->id, $validated['delivery_date']);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'تم استرجاع الشحنة.',
+        ]);
+    }
+
+    /** A driver acts only on their own pending shipment of today, and only once. */
+    private function onOwnTodayShipment($shipmentId, callable $action)
+    {
+        DB::transaction(function () use ($shipmentId, $action) {
+            $shipment = Package::where('id', $shipmentId)->lockForUpdate()->first();
+            abort_unless($shipment && $shipment->delivery_id == $this->authService->getAuthUser()->id, 403, 'هذه الشحنة غير مسندة إليك.');
+            abort_unless(
+                $shipment->status == 5 && $shipment->delivery_date === today()->toDateString(),
+                409,
+                'لم تعد هذه الشحنة ضمن شحنات اليوم. حدّث الصفحة.'
+            );
+
+            $action();
+        });
     }
 
     public function profile()
@@ -91,16 +132,9 @@ class DeliveryDashboardController extends Controller
         /*$package = Package::where('delivery_id', $delivery->id)->whereDate('delivery_date', today())->with('Customer')->with('Seller')
             ->get();*/
         $package = Package::where('delivery_id', $delivery->id)
-            ->where(function ($query) {
-                $today = today()->toDateString();
-
-                $query->whereDate('delivery_date', $today)
-                    ->orWhereDate('delivery_date_1', $today)
-                    ->orWhereDate('delivery_date_2', $today)
-                    ->orWhereDate('delivery_date_3', $today);
-            })
+            
             ->with(['Customer', 'Seller'])
-            ->get();
+            ->dailyReportRows(today()->toDateString());
         $data = [
             'packages' => $package,
             'delivery_name' => $delivery->name,
@@ -116,16 +150,9 @@ class DeliveryDashboardController extends Controller
         /*$package = Package::where('seller_id', $seller->id)->whereDate('delivery_date', today())->with('Customer')->with('Seller')
             ->get();*/
         $package = Package::where('seller_id', $seller->id)
-            ->where(function ($query) {
-                $today = today()->toDateString();
-
-                $query->whereDate('delivery_date', $today)
-                    ->orWhereDate('delivery_date_1', $today)
-                    ->orWhereDate('delivery_date_2', $today)
-                    ->orWhereDate('delivery_date_3', $today);
-            })
+            
             ->with(['Customer', 'Seller'])
-            ->get();
+            ->dailyReportRows(today()->toDateString());
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',
@@ -149,16 +176,9 @@ class DeliveryDashboardController extends Controller
         $third_Party= ThirdPartyApplication::where('id', '=', $id)->first();
      
         $package = Package::where('third_party_application_id', $third_Party->id)
-            ->where(function ($query) use ($selectedDate) {
-                $today = today()->toDateString();
-
-                $query->whereDate('delivery_date', $selectedDate)
-                    ->orWhereDate('delivery_date_1', $selectedDate)
-                    ->orWhereDate('delivery_date_2', $selectedDate)
-                    ->orWhereDate('delivery_date_3', $selectedDate);
-            })
+            
             ->with(['Customer', 'ThirdPartyApplication'])
-            ->get();
+            ->dailyReportRows($selectedDate);
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',

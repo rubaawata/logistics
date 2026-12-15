@@ -135,11 +135,11 @@
                                 </label>
                                 <div class="col-sm-8">
                                     <div class="input-group" style='width:100%'>
-                                        <select style='width:100%' class='form-control select2' id="customer_id" name="customer_id">
+                                        <select style='width:100%' class='form-control' id="customer_id" name="customer_id">
                                             <option value="null">الكل</option>
-                                            @foreach ($customers as $item)
-                                                <option {{$selected_customer == $item->id ? 'selected' : ''}} value="{{$item->id}}">{{$item->name}}</option>
-                                            @endforeach
+                                            @if ($selected_customer_model)
+                                                <option selected value="{{ $selected_customer_model->id }}">{{ $selected_customer_model->name }}</option>
+                                            @endif
                                         </select>
                                     </div>
                                     <p class="help-block"></p>
@@ -234,7 +234,7 @@
                                         $status_name = $status[$item['status']] ?? 'حالة غير معروفة';
                                         $failure_details = '';
 
-                                        if(!($item['status'] == 5 && $item['delivery_date'] == today()->toDateString())){
+                                        if($item['status'] != 1 && !($item['status'] == 5 && $item['delivery_date'] == today()->toDateString())){
                                             
                                             if (/*$item['status'] == 3 &&*/ (!empty($item['failure_reason']) || !empty($item['custom_reason']) || !empty($item['reschedule_date']))) {
 
@@ -254,20 +254,46 @@
                                             $status_name = $status_name . " " . $failure_details;
                                         }
                                     @endphp
-                                    {{$status_name}}
+                                    @if ($item->postponed_row)
+                                        <span class="label label-warning">مؤجلة إلى {{ $item->delivery_date ?? '---' }}</span>
+                                        @if ($item->failure_reason)
+                                            <br><small>السبب: {{ getReasonMessage($item->failure_reason) }}</small>
+                                        @endif
+                                        @if ($item->custom_reason)
+                                            <br><small>ملاحظات المندوب: {{ $item->custom_reason }}</small>
+                                        @endif
+                                    @else
+                                        {{$status_name}}
+                                    @endif
                                 </td>
-                                <td>{{$item['delivery_date']}}</td>
-                                <td>{{$item['package_cost']}}</td>
-                                <td>{{$item['delivery_cost']}}</td>
-                                <td>{{getDeliveryFeePayer($item['delivery_fee_payer'], $item['status'], $item['failure_reason']) ?? '---'}}</td>
+                                <td>
+                                    {{$item['delivery_date']}}
+                                    @if ($previous = $item->previousDeliveryDates())
+                                        <br><span class="label label-warning">مؤجلة</span>
+                                        <small>من: {{ implode('، ', $previous) }}</small>
+                                    @endif
+                                </td>
+                                <td>{{ $item->postponed_row ? '' : $item['package_cost'] }}</td>
+                                <td>{{ $item->postponed_row ? '' : $item['delivery_cost'] }}</td>
+                                <td>{{ $item->postponed_row ? '' : (getDeliveryFeePayer($item['delivery_fee_payer'], $item['status'], $item['failure_reason']) ?? '---') }}</td>
                                 <td>{{$item['shipments_company_name'] ?? '---'}}</td>
-                                <td>{{$item['cost_of_shipments'] ?? '---'}}</td>
+                                <td>{{ $item->postponed_row ? '' : ($item['cost_of_shipments'] ?? '---') }}</td>
                                 <td>
                                     <button class="btn btn-xs btn-success btn-edit" onclick="updatePackageStatusModal({{$item['id']}}, '{{$item['status']}}')">تعديل الحالة</button>
-                                    <button class="btn btn-xs btn-warning btn-edit" onclick="updatePackageDeliveryInfoModal({{$item['id']}}, '{{$item['location_text']}}', '{{$item['location_link']}}', '{{$item['delivery_date']}}', '{{$item['paid_amount']}}')">تعديل الشحنة</button>
+                                    <button class="btn btn-xs btn-warning btn-edit btn-edit-info" data-package="{{ json_encode([
+                                        'id' => $item->id,
+                                        'delivery_date' => $item->delivery_date,
+                                        'customer_name' => optional($item->Customer)->name,
+                                        'customer_phone' => optional($item->Customer)->phone_number,
+                                        'area_id' => $item->area_id,
+                                        'package_cost' => $item->package_cost === null ? null : (int) $item->package_cost,
+                                        'location_text' => $item->location_text,
+                                        'location_link' => $item->location_link,
+                                        'paid_amount' => $item->paid_amount,
+                                    ]) }}">تعديل الشحنة</button>
                                     <button class="btn btn-xs btn-primary btn-edit" onclick="updatePackageDeliveryModal({{$item['id']}}, '{{$item['delivery_id']}}')">تعديل المندوب</button>
                                     <a class="btn btn-xs btn-success btn-edit" href="admin/packages/bill-of-lading/{{$item['id']}}" target="_blank">البوليصة</a>
-                                    <button class="btn btn-xs btn-primary btn-edit" onclick="redirectToWhatsApp('{{$item['customer']['phone_number']}}')">واتساب</button>
+                                    <button class="btn btn-xs btn-primary btn-edit" onclick="redirectToWhatsApp({{ json_encode((string) $item['customer']['phone_number']) }})">واتساب</button>
                                     <button class="btn btn-xs btn-primary btn-edit" onclick="updatePackageShipmentsModal({{$item['id']}}, '{{$item['shipments_company_name']}}', '{{$item['cost_of_shipments']}}')">اضافة أجور لشركة الشحن</button>
                                     <a class="btn btn-xs btn-warning btn-edit" href="/admin/packages/edit/{{$item['id']}}">تعديل كامل الشحنة</a>
                                 </td>
@@ -383,24 +409,45 @@
             <div class="modal-body">
                 <input type="hidden" name="package_id_delivery_info" id="package_id_delivery_info">
                 <div class="mb-3">
-                    <label for="delivery_id" class="form-label">اختر تاريخ الشحنة</label>
+                    <label for="delivery_date" class="form-label">تاريخ التوصيل</label>
                     <div class="input-group">
                         <span class="input-group-addon open-datetimepicker"><a><i class="fa fa-calendar "></i></a></span>
-                        <input type="text" title="Delivery Date" readonly="" required="" class="form-control notfocus input_date" name="delivery_date" id="delivery_date" value="{{$selected_date}}">
+                        <input type="text" title="Delivery Date" readonly="" class="form-control notfocus input_date" name="delivery_date" id="delivery_date" value="">
                     </div>
                 </div>
                 <div class="mb-3">
+                    <label for="quick_customer_name" class="form-label">اسم الزبون</label>
+                    <input type="text" maxlength="191" class="form-control" id="quick_customer_name">
+                </div>
+                <div class="mb-3">
+                    <label for="quick_customer_phone" class="form-label">رقم هاتف الزبون</label>
+                    <input type="text" maxlength="50" class="form-control" id="quick_customer_phone">
+                </div>
+                <div class="mb-3">
+                    <label for="quick_area_id" class="form-label">المنطقة (تغييرها يعيد حساب كلفة الشحن)</label>
+                    <select class="form-control" id="quick_area_id">
+                        <option value="">---</option>
+                        @foreach ($areas as $area)
+                            <option value="{{ $area->id }}">{{ $area->name }}</option>
+                        @endforeach
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label for="quick_package_cost" class="form-label">سعر الشحنة</label>
+                    <input type="number" min="0" class="form-control" id="quick_package_cost">
+                </div>
+                <div class="mb-3">
                     <label for="location_text" class="form-label">عنوان الشحنة</label>
-                    <input type="text" title="Location Text" required="" maxlength="255" class="form-control" name="location_text" id="location_text" value="" spellcheck="false" data-ms-editor="true">
+                    <input type="text" title="Location Text" maxlength="191" class="form-control" name="location_text" id="location_text" value="">
                 </div>
                 <div class="mb-3">
                     <label for="location_link" class="form-label">رابط عنوان الشحنة</label>
-                    <input type="text" title="Location Link" required="" maxlength="255" class="form-control" name="location_link" id="location_link" value="" spellcheck="false" data-ms-editor="true">
+                    <input type="text" title="Location Link" maxlength="191" class="form-control" name="location_link" id="location_link" value="">
                 </div>
 
                 <div class="mb-3">
                     <label for="paid_amount" class="form-label">المبلغ المحصل من الشحنة</label>
-                    <input type="number" title="Paid Amount" class="form-control" name="paid_amount" id="paid_amount" value="" spellcheck="false" data-ms-editor="true">
+                    <input type="number" title="Paid Amount" class="form-control" name="paid_amount" id="paid_amount" value="">
                 </div>
                 <div id="responseMessageDeliveryInfo" class="text-success small"></div>
                 <div id="responseErrorDeliveryInfo" class="text-danger small"></div>
@@ -467,7 +514,9 @@
             });
 
             $('.input_date').datepicker({
-                dateFormat: 'yy-mm-dd'
+                format: 'yyyy-mm-dd',
+                dateFormat: 'yy-mm-dd',
+                autoclose: true
             });
 
             $('.open-datetimepicker').click(function () {
@@ -576,32 +625,39 @@
     </script>
 
     <script>
-        function updatePackageDeliveryInfoModal(package_id, location_text, location_link, delivery_date, paid_amount) {
-            $('#package_id_delivery_info').val(package_id);
+        // Delegated, because DataTables redraws the rows.
+        $(document).on('click', '.btn-edit-info', function () {
+            var item = $(this).data('package');
+            $('#package_id_delivery_info').val(item.id);
             $('#responseMessageDeliveryInfo').text('');
             $('#responseErrorDeliveryInfo').text('');
-            $('#location_text').val(location_text);
-            $('#location_link').val(location_link);
-            $('#paid_amount').val(paid_amount);
+            $('#delivery_date').val(item.delivery_date);
+            $('#quick_customer_name').val(item.customer_name);
+            $('#quick_customer_phone').val(item.customer_phone);
+            $('#quick_area_id').val(item.area_id);
+            $('#quick_package_cost').val(item.package_cost);
+            $('#location_text').val(item.location_text);
+            $('#location_link').val(item.location_link);
+            $('#paid_amount').val(item.paid_amount);
             $('#deliveryInfoModal').modal('show');
-        }
+        });
 
         function updatePackageDeliveryInfo() {
             showSpinner();
-            package_id = document.getElementById('package_id_delivery_info').value;
-            location_text = document.getElementById('location_text').value;
-            location_link = document.getElementById('location_link').value;
-            delivery_date = document.getElementById('delivery_date').value;
-            paid_amount = document.getElementById('paid_amount').value;
+            $('#responseErrorDeliveryInfo').text('');
             $.ajax({
                 url: '/admin/update-package-delivery-info',
                 type: 'POST',
                 data: {
-                    package_id: package_id,
-                    location_text: location_text,
-                    location_link: location_link,
-                    delivery_date: delivery_date,
-                    paid_amount: paid_amount,
+                    package_id: $('#package_id_delivery_info').val(),
+                    delivery_date: $('#delivery_date').val(),
+                    customer_name: $('#quick_customer_name').val(),
+                    customer_phone: $('#quick_customer_phone').val(),
+                    area_id: $('#quick_area_id').val(),
+                    package_cost: $('#quick_package_cost').val(),
+                    location_text: $('#location_text').val(),
+                    location_link: $('#location_link').val(),
+                    paid_amount: $('#paid_amount').val(),
                     _token: '{{ csrf_token() }}'
                 },
                 success: function(response) {
@@ -612,7 +668,7 @@
                     }, 1000);
                 },
                 error: function(xhr, status, error) {
-                    document.getElementById('responseErrorDeliveryInfo').innerHTML = "Something wrong, please try again";
+                    $('#responseErrorDeliveryInfo').text((xhr.responseJSON && xhr.responseJSON.error) || 'Something wrong, please try again');
                     hideSpinner();
                 }
             });
@@ -632,6 +688,24 @@
     <script type="text/javascript">
         $(function() {
             $('.select2').select2();
+
+            $('#customer_id').select2({
+                ajax: {
+                    url: '/admin/customers-search',
+                    dataType: 'json',
+                    delay: 300,
+                    data: function (params) {
+                        return { q: params.term || '', page: params.page || 1 };
+                    },
+                    processResults: function (data, params) {
+                        // "All" stays on top of the first page so the filter can be cleared.
+                        if (!params.term && (params.page || 1) == 1) {
+                            data.results.unshift({ id: 'null', text: 'الكل' });
+                        }
+                        return data;
+                    }
+                }
+            });
         })
     </script>
 

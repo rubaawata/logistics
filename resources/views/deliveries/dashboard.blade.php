@@ -5,6 +5,7 @@
     <style>
         .shipment-card {
             background: #fff;
+            color: #212529;
             border: 1px solid #e0e0e0;
             border-radius: 8px;
             margin-bottom: 20px;
@@ -60,6 +61,21 @@
         </div>
 
 
+        <ul class="nav nav-tabs mb-3" role="tablist">
+            <li class="nav-item">
+                <button type="button" class="nav-link active" data-bs-toggle="tab" data-bs-target="#todayTab">
+                    شحنات اليوم ({{ $shipments->count() }})
+                </button>
+            </li>
+            <li class="nav-item">
+                <button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#restoreTab">
+                    مؤجلة / ملغاة / RTO ({{ $restorable->count() }})
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content">
+        <div class="tab-pane fade show active" id="todayTab">
         @if ($shipments->count() > 0)
             <div class="row" id="shipment-list">
                 @foreach ($shipments as $shipment)
@@ -261,6 +277,63 @@
                 <p class="text-muted">جميع مهام التوصيل الخاصة بك مكتملة أو لم يتم تخصيص شحنات جديدة بعد.</p>
             </div>
         @endif
+        </div>
+
+        <div class="tab-pane fade" id="restoreTab">
+            <input type="search" id="restoreSearch" class="form-control mb-3" placeholder="بحث برقم الشحنة أو الاسم أو الهاتف">
+
+            @forelse ($restorable as $shipment)
+                <div class="shipment-card restorable-card"
+                    data-search="{{ $shipment->id }} {{ optional($shipment->customer)->name }} {{ optional($shipment->customer)->phone_number }}">
+                    <div class="card-body text-dark">
+                        <div class="d-flex justify-content-between mb-2">
+                            <strong>الشحنة #{{ $shipment->id }}</strong>
+                            <span class="badge bg-secondary">{{ getPackageStatus($shipment->status, $shipment->delivery_date) }}</span>
+                        </div>
+                        <p class="mb-1">{{ optional($shipment->customer)->name }} - {{ optional($shipment->customer)->phone_number }}</p>
+                        <p class="mb-1 small text-muted">{{ optional($shipment->area)->name }} {{ $shipment->location_text }}</p>
+                        @if ($shipment->failure_reason)
+                            <p class="mb-1 small text-danger">{{ getReasonMessage($shipment->failure_reason) }}</p>
+                        @endif
+                        <p class="mb-2 small text-muted">تاريخ التوصيل: {{ $shipment->delivery_date }}</p>
+                        <button type="button" class="btn btn-warning w-100 btn-restore" data-id="{{ $shipment->id }}"
+                            data-url="{{ route('deliveries.shipments.restore', $shipment->id) }}"
+                            data-collected="{{ $shipment->paid_amount > 0 ? number_format($shipment->paid_amount) : '' }}">
+                            <i class="fas fa-undo"></i> استرجاع للتوصيل
+                        </button>
+                    </div>
+                </div>
+            @empty
+                <p class="text-center text-muted py-5">لا توجد شحنات قابلة للاسترجاع خلال آخر 30 يوماً</p>
+            @endforelse
+        </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="restoreModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content text-end">
+                <div class="modal-header bg-warning">
+                    <h5 class="modal-title text-dark">استرجاع الشحنة #<span id="restoreId"></span></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <form id="restoreForm" class="ajax-form" method="POST">
+                    @csrf
+                    <div class="modal-body text-dark">
+                        <div class="alert alert-danger" id="restoreCollected" style="display: none;">
+                            سبق تحصيل <strong></strong> على هذه الشحنة. سيتم تصفيره، وعند التسليم أدخل المبلغ الكامل شاملاً ما سبق تحصيله.
+                        </div>
+                        <label class="form-label fw-bold">تاريخ التوصيل</label>
+                        <input type="date" name="delivery_date" class="form-control" required
+                            min="{{ today()->toDateString() }}" value="{{ today()->toDateString() }}">
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
+                        <button type="submit" class="btn btn-warning">تأكيد الاسترجاع</button>
+                    </div>
+                </form>
+            </div>
+        </div>
     </div>
 
     <div class="refresh-btn" onclick="refreshPage()">
@@ -282,6 +355,23 @@
                 }, 5000);
             }
 
+
+            $(document).on('click', '.btn-restore', function() {
+                const $button = $(this);
+                const collected = $button.attr('data-collected');
+
+                $('#restoreForm').data('url', $button.attr('data-url'));
+                $('#restoreId').text($button.attr('data-id'));
+                $('#restoreCollected').toggle(!!collected).find('strong').text(collected);
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('restoreModal')).show();
+            });
+
+            $(document).on('input', '#restoreSearch', function() {
+                const term = $(this).val().trim().toLowerCase();
+                $('.restorable-card').each(function() {
+                    $(this).toggle($(this).attr('data-search').toLowerCase().includes(term));
+                });
+            });
 
             $(document).ready(function() {
                 $('.ajax-form').on('submit', function(e) {

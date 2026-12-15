@@ -17,6 +17,8 @@ use App\Models\Area;
 use App\Models\Customer;
 use App\Models\ThirdPartyApplication;
 use App\Services\ShipmentService;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 
 class AdminController extends CBController
@@ -26,6 +28,11 @@ class AdminController extends CBController
     public function __construct(ShipmentService $shipmentService)
     {
         $this->shipmentService = $shipmentService;
+    }
+
+    private function notLoggedIn()
+    {
+        return response()->json(['success' => false, 'error' => 'يرجى تسجيل الدخول من جديد.'], 401);
     }
 
     public function getHome(Request $request)
@@ -132,20 +139,33 @@ class AdminController extends CBController
 
         $packages = $packages->get();
 
+        // A row outside its current delivery date is only there to show it was postponed from these days.
+        $from = $selected_date_from->toDateString();
+        $to = $selected_date_to->toDateString();
+        foreach ($packages as $package) {
+            $package->postponed_row = !($package->delivery_date >= $from && $package->delivery_date <= $to);
+        }
+
+        // A status filter is about the current status, so old days must not match it.
+        if (!is_null($selected_status) && $selected_status !== 'null') {
+            $packages = $packages->where('postponed_row', false)->values();
+        }
+
         $deliveries = Delivery::get();
 
         $areas = Area::all();
 
         $sellers = Seller::all();
 
-        $customers = Customer::all();
+        // The customer filter searches by AJAX, so only the chosen one is loaded with the page.
+        $selected_customer_model = is_numeric($selected_customer) ? Customer::find($selected_customer) : null;
 
         return view('home', compact('delivery_workers',  
                                                           'packages', 
                                                           'deliveries', 
                                                           'areas', 
                                                           'sellers', 
-                                                          'customers',
+                                                          'selected_customer_model',
                                                           'selected_area',
                                                           'selected_customer',
                                                           'selected_seller',
@@ -155,58 +175,47 @@ class AdminController extends CBController
                                                           'selected_shipments_packages_only'));
     }
 
+    /** Options for the customer filter, a page at a time (Select2 AJAX format). */
+    public function searchCustomers(Request $request)
+    {
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
+        }
+
+        $term = trim((string) $request->input('q'));
+
+        $page = Customer::select('id', 'name', 'phone_number')
+            ->when($term !== '', function ($query) use ($term) {
+                $like = '%' . addcslashes($term, '%_\\') . '%';
+                $query->where(function ($q) use ($like) {
+                    $q->where('name', 'like', $like)->orWhere('phone_number', 'like', $like);
+                });
+            })
+            ->orderBy('name')
+            ->orderBy('id')
+            ->simplePaginate(30);
+
+        return response()->json([
+            'results' => collect($page->items())->map(function ($customer) {
+                return ['id' => $customer->id, 'text' => trim($customer->name . ' - ' . $customer->phone_number, ' -')];
+            }),
+            'pagination' => ['more' => $page->hasMorePages()],
+        ]);
+    }
+
     private function getDeliveryDailyReport($selected_date_from, $selected_date_to)
     {
-        $delivery_workers_data = Delivery::whereHas('packages', function ($query) use ($selected_date_from, $selected_date_to) {
-    
-            $start = Carbon::parse($selected_date_from)->startOfDay();
-            $end = (!is_null($selected_date_to) && $selected_date_to !== 'null')
-                ? Carbon::parse($selected_date_to)->endOfDay()
-                : null;
+        // Current delivery date only, so a postponed package is counted once.
+        $onSelectedDates = function ($query) use ($selected_date_from, $selected_date_to) {
+            $query->whereBetween('delivery_date', [
+                Carbon::parse($selected_date_from)->toDateString(),
+                Carbon::parse($selected_date_to)->toDateString(),
+            ]);
+        };
 
-            $query->where(function ($q) use ($start, $end) {
-
-                if ($end) {
-                    // أي تاريخ داخل المدى
-                    $q->whereBetween('delivery_date', [$start, $end])
-                    ->orWhereBetween('delivery_date_1', [$start, $end])
-                    ->orWhereBetween('delivery_date_2', [$start, $end])
-                    ->orWhereBetween('delivery_date_3', [$start, $end]);
-                } else {
-                    // فقط start بدون end
-                    $q->where('delivery_date', '>=', $start)
-                    ->orWhere('delivery_date_1', '>=', $start)
-                    ->orWhere('delivery_date_2', '>=', $start)
-                    ->orWhere('delivery_date_3', '>=', $start);
-                }
-            });
-
-        })
-        ->with([
-            'packages' => function ($query) use ($selected_date_from, $selected_date_to) {
-
-                $start = Carbon::parse($selected_date_from)->startOfDay();
-                $end = (!is_null($selected_date_to) && $selected_date_to !== 'null')
-                    ? Carbon::parse($selected_date_to)->endOfDay()
-                    : null;
-
-                $query->where(function ($q) use ($start, $end) {
-
-                    if ($end) {
-                        $q->whereBetween('delivery_date', [$start, $end])
-                        ->orWhereBetween('delivery_date_1', [$start, $end])
-                        ->orWhereBetween('delivery_date_2', [$start, $end])
-                        ->orWhereBetween('delivery_date_3', [$start, $end]);
-                    } else {
-                        $q->where('delivery_date', '>=', $start)
-                        ->orWhere('delivery_date_1', '>=', $start)
-                        ->orWhere('delivery_date_2', '>=', $start)
-                        ->orWhere('delivery_date_3', '>=', $start);
-                    }
-                });
-            }
-        ])
-        ->get();
+        $delivery_workers_data = Delivery::whereHas('packages', $onSelectedDates)
+            ->with(['packages' => $onSelectedDates])
+            ->get();
 
 
         $delivery_workers = [];
@@ -277,9 +286,21 @@ class AdminController extends CBController
 
     public function updatePackageStatus(Request $request)
     {
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
+        }
+
         $package_id = $request->package_id;
         $new_status = $request->new_status;
         try {
+            $package = Package::find($package_id);
+            // Bringing a cancelled or RTO package back to pending must also clear its old outcome.
+            if ($package && $new_status == 5 && in_array($package->status, [2, 3])) {
+                $this->shipmentService->restore($package_id, max($package->delivery_date, today()->toDateString()));
+
+                return response()->json(['success' => true], 200);
+            }
+
             $updated = Package::where('id', $package_id)->update(['status' => $new_status]);
             if ($updated) {
                 return response()->json([
@@ -301,6 +322,10 @@ class AdminController extends CBController
 
     public function updatePackageDelivery(Request $request)
     {
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
+        }
+
         $package_id = $request->package_id;
         $delivery_id = $request->delivery_id;
         try {
@@ -324,35 +349,109 @@ class AdminController extends CBController
 
     public function updatePackageDeliveryInfo(Request $request)
     {
-        $package_id = $request->package_id;
-        $location_text = $request->location_text;
-        $location_link = $request->location_link;
-        $delivery_date = $request->delivery_date;
-        $paid_amount = $request->paid_amount;
-        //$delivery_date = \Carbon\Carbon::createFromFormat('d/m/Y', $delivery_date)->format('Y-m-d');
-        $delivery_date = new Carbon($delivery_date);
-        $updated = Package::where('id', $package_id)->first();
-        if($updated->delivery_date != $delivery_date ){
-            $this->shipmentService->markAsDelayed($updated->id, ['new_date' => $delivery_date->toDateString(), 'reason' => 'rescheduled']);
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
         }
-        try {
-            $updated = Package::where('id', $package_id)
-                ->update([
-                    'location_text' => $location_text,
-                    'location_link' => $location_link,
-                    'delivery_date' => $delivery_date,
-                    'paid_amount' => $paid_amount,
-                    //'status' => 4 // Modified status
-                ]);
-            return response()->json([
-                'success' => true
-            ], 200);
 
+        $validator = Validator::make($request->all(), [
+            'package_id' => 'required|integer|exists:packages,id',
+            'delivery_date' => 'nullable|date_format:Y-m-d',
+            'customer_name' => 'nullable|string|max:191',
+            'customer_phone' => 'nullable|string|max:191',
+            'area_id' => 'nullable|integer|exists:areas,id',
+            'package_cost' => 'nullable|integer|min:0',
+            'location_text' => 'nullable|string|max:191',
+            'location_link' => 'nullable|string|max:191',
+            'paid_amount' => 'nullable|numeric|min:0',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'error' => $validator->errors()->first()], 422);
+        }
+
+        try {
+            DB::transaction(function () use ($request) {
+                $this->saveQuickEdit($request);
+            });
+        } catch (ValidationException $e) {
+            return response()->json(['success' => false, 'error' => collect($e->errors())->flatten()->first()], 422);
         } catch (Exception $e) {
-            return response()->json([
-                'success' => false,
-                'error' => $e->getMessage()
-            ], 500);
+            report($e);
+
+            return response()->json(['success' => false, 'error' => 'تعذر حفظ التعديلات.'], 500);
+        }
+
+        return response()->json(['success' => true], 200);
+    }
+
+    private function saveQuickEdit(Request $request)
+    {
+        $package = Package::where('id', $request->package_id)->lockForUpdate()->firstOrFail();
+        $newDate = $request->delivery_date;
+        // Both sides are Y-m-d strings. Comparing with a Carbon object always reported a change.
+        $dateChanged = $newDate && $newDate !== $package->delivery_date;
+
+        if ($dateChanged && $package->status == 1) {
+            throw ValidationException::withMessages(['delivery_date' => 'لا يمكن تغيير تاريخ شحنة تم توصيلها.']);
+        }
+
+        // Fields that were not sent stay as they are.
+        foreach (['location_text', 'location_link'] as $field) {
+            if ($request->has($field)) {
+                $package->{$field} = $request->input($field);
+            }
+        }
+
+        foreach (['package_cost', 'paid_amount'] as $field) {
+            if ($request->filled($field)) {
+                $package->{$field} = $request->input($field);
+            }
+        }
+
+        if ($request->filled('area_id') && (int) $request->area_id !== (int) $package->area_id) {
+            $package->area_id = (int) $request->area_id;
+            $package->delivery_cost = Area::findOrFail($request->area_id)->delivery_cost ?? 0;
+        }
+
+        $this->updateRecipient($package, array_filter([
+            'name' => $request->customer_name,
+            'phone_number' => $request->customer_phone,
+        ], 'strlen'));
+
+        // A new, not yet accepted package just gets the new date.
+        if ($dateChanged && $package->status == 6) {
+            $package->delivery_date = $newDate;
+        }
+
+        $package->save();
+
+        if (!$dateChanged || $package->status == 6) {
+            return;
+        }
+
+        if (in_array($package->status, [2, 3])) {
+            $this->shipmentService->restore($package->id, $newDate);
+        } elseif ($package->delivery_date > today()->toDateString() && $newDate < $package->delivery_date) {
+            // Pulling forward a day that has not arrived yet is not a postponement.
+            $this->shipmentService->bringForward($package->id, $newDate);
+        } else {
+            $this->shipmentService->markAsDelayed($package->id, ['new_date' => $newDate, 'reason' => 'rescheduled']);
+        }
+    }
+
+    /** Update the existing customer record directly without creating a duplicate customer. */
+    private function updateRecipient(Package $package, array $details)
+    {
+        $customer = Customer::find($package->customer_id);
+
+        if (!$customer) {
+            return;
+        }
+
+        $customer->fill($details);
+
+        if ($customer->isDirty()) {
+            $customer->save();
         }
     }
 
@@ -517,6 +616,10 @@ class AdminController extends CBController
 
     public function confirmPackageReceived(Request $request)
     {
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
+        }
+
         $package_id = $request->package_id;
         $delivery_date = $request->delivery_date;
         $delivery_id = $request->delivery_id;
@@ -537,6 +640,10 @@ class AdminController extends CBController
 
     public function updatePackageShipments(Request $request)
     {
+        if (!CRUDBooster::myId()) {
+            return $this->notLoggedIn();
+        }
+
         $package_id = $request->package_id;
         $cost_of_shipments = $request->cost_of_shipments;
         try {

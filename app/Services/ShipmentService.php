@@ -21,6 +21,41 @@ class ShipmentService
         return $this->repository->getTodayAssignedShipments($deliveryId);
     }
 
+    public function getRestorableShipments($deliveryId)
+    {
+        return $this->repository->restorableShipments($deliveryId)
+            ->with(['customer', 'Area'])
+            ->orderBy('delivery_date', 'desc')
+            ->get();
+    }
+
+    public function findRestorableForUpdate($shipmentId, $deliveryId)
+    {
+        return $this->repository->restorableShipments($deliveryId)
+            ->where('id', $shipmentId)
+            ->lockForUpdate()
+            ->first();
+    }
+
+    /** Moves a future delivery earlier: no old date is recorded and no attempt is used. */
+    public function bringForward($shipmentId, $deliveryDate)
+    {
+        $updated = $this->repository->updateShipmentStatus($shipmentId, 5, [
+            'delivery_date' => $deliveryDate,
+            'reschedule_date' => $deliveryDate,
+        ]);
+        if ($updated) {
+            $this->thirdPartyPackageService->sendNotificationToThirdParty($shipmentId, 'reschedule');
+        }
+    }
+
+    public function restore($shipmentId, $deliveryDate)
+    {
+        if ($this->repository->restore($shipmentId, $deliveryDate)) {
+            $this->thirdPartyPackageService->sendNotificationToThirdParty($shipmentId, 'reschedule');
+        }
+    }
+
     public function markAsDelivered($shipmentId, $totalCost, $deliveredPiecesCount)
     {
         $updated = $this->repository->updateShipmentStatus($shipmentId, 1, [

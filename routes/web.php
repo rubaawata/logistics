@@ -26,6 +26,7 @@ Route::get('/', function () {
 
 Route::get('/admin', [AdminController::class, 'getHome']);
 Route::get('/admin/pending-packages', [AdminController::class, 'getPendingPackages']);
+Route::get('/admin/customers-search', [AdminController::class, 'searchCustomers']);
 Route::get('/admin/waiting-and-new-packages', [AdminController::class, 'getWaitingAndNewPackages']);
 Route::post('/admin/update-package-status', [AdminController::class, 'updatePackageStatus']);
 Route::post('/admin/update-package-delivery', [AdminController::class, 'updatePackageDelivery']);
@@ -68,6 +69,8 @@ Route::prefix('delivery')->name('deliveries.')->group(function () {
             ->name('shipments.delivered');
         Route::post('/shipments/{shipment}/failed', [DeliveryDashboardController::class, 'markAsFailed'])
             ->name('shipments.failed');
+        Route::post('/shipments/{shipment}/restore', [DeliveryDashboardController::class, 'restore'])
+            ->name('shipments.restore');
     });
 });
 
