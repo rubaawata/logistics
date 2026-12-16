@@ -304,7 +304,7 @@
                     </div>
                 </div>
             @empty
-                <p class="text-center text-muted py-5">لا توجد شحنات قابلة للاسترجاع خلال آخر 30 يوماً</p>
+                <p class="text-center text-muted py-5">لا توجد شحنات قابلة للاسترجاع اليوم</p>
             @endforelse
         </div>
         </div>

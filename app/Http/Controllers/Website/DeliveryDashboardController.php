@@ -36,7 +36,16 @@ class DeliveryDashboardController extends Controller
             return $shipment;
         };
         $shipments = $this->shipmentService->getTodayShipments($delivery->id)->map($amountToCollect);
-        $restorable = $this->shipmentService->getRestorableShipments($delivery->id)->map($amountToCollect);
+        // Only today's: due today, or moved off today.
+        $today = today()->toDateString();
+        $restorable = $this->shipmentService->getRestorableShipments($delivery->id)
+            ->filter(function ($shipment) use ($today) {
+                return in_array($today, [
+                    $shipment->delivery_date, $shipment->delivery_date_1,
+                    $shipment->delivery_date_2, $shipment->delivery_date_3,
+                ]);
+            })
+            ->map($amountToCollect);
 
         return view('deliveries.dashboard', compact('delivery', 'shipments', 'restorable'));
     }

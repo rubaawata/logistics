@@ -313,6 +313,21 @@ class ShipmentWorkflowTest extends TestCase
         $this->assertCount(0, $this->getJson('/admin/customers-search?q=%25%25')->json('results'));
     }
 
+    public function test_restore_tab_lists_only_todays_shipments()
+    {
+        $delivery = $this->delivery();
+        $failed = ['delivery_id' => $delivery->id, 'status' => '3', 'failure_reason' => 'refused'];
+        $today = $this->package($failed);
+        $older = $this->package($failed + ['delivery_date' => today()->subDays(3)->toDateString()]);
+        $movedToday = $this->package(['delivery_id' => $delivery->id, 'delivery_date' => today()->addDay()->toDateString(),
+            'delivery_date_1' => today()->toDateString(), 'failure_reason' => 'rescheduled']);
+
+        $listed = $this->actingAs($delivery, 'delivery')->get('/delivery/dashboard')->assertOk()->viewData('restorable');
+
+        $this->assertEqualsCanonicalizing([$today->id, $movedToday->id], $listed->pluck('id')->all());
+        $this->assertFalse($listed->contains('id', $older->id));
+    }
+
     public function test_admin_page_and_driver_dashboard_render()
     {
         $delivery = $this->delivery();
